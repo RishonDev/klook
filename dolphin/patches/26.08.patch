@@ -81,10 +81,10 @@ index 50e944f..1c02d41 100644
      QFutureWatcher<void> *m_sessionSaveWatcher;
 diff --git a/src/quicklook.cpp b/src/quicklook.cpp
 new file mode 100644
-index 0000000..12ea0e7
+index 0000000..0b93388
 --- /dev/null
 +++ b/src/quicklook.cpp
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,129 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 Rishon Jonathan R
 + *
@@ -101,6 +101,7 @@ index 0000000..12ea0e7
 +#include <QDBusMessage>
 +#include <QKeyEvent>
 +#include <QProcess>
++#include <QTimer>
 +#include <QWidget>
 +
 +namespace
@@ -125,6 +126,9 @@ index 0000000..12ea0e7
 +    QDBusConnection::sessionBus()
 +        .connect(klookService, klookPath, klookInterface, QStringLiteral("ShowingChanged"), this, SLOT(slotShowingChanged(bool)));
 +    qApp->installEventFilter(this);
++    // klook's preview floats above every window, so it can't sink behind the
++    // app Alt+Tab switches to. Hide it instead, as Finder does.
++    connect(qApp, &QGuiApplication::applicationStateChanged, this, &QuickLook::slotApplicationStateChanged);
 +}
 +
 +void QuickLook::toggle(const KFileItemList &selection)
@@ -158,6 +162,28 @@ index 0000000..12ea0e7
 +    m_showing = showing;
 +}
 +
++void QuickLook::slotApplicationStateChanged(Qt::ApplicationState state)
++{
++    if (state != Qt::ApplicationActive) {
++        if (m_showing && !m_path.isEmpty()) {
++            close();
++            m_suspended = true;
++        }
++        return;
++    }
++    if (!m_suspended) {
++        return;
++    }
++    m_suspended = false;
++    // Only the window that comes back brings its preview with it. The active
++    // window is settled once the activation event has been delivered.
++    QTimer::singleShot(0, this, [this]() {
++        if (QApplication::activeWindow() == m_window && !m_showing) {
++            showPath(m_path);
++        }
++    });
++}
++
 +void QuickLook::show(const KFileItem &item)
 +{
 +    bool isLocal = false;
@@ -165,8 +191,13 @@ index 0000000..12ea0e7
 +    if (!isLocal) {
 +        return;
 +    }
-+    const QString path = url.toLocalFile();
++    showPath(url.toLocalFile());
++}
 +
++void QuickLook::showPath(const QString &path)
++{
++    m_path = path;
++    m_suspended = false;
 +    if (QDBusConnection::sessionBus().interface()->isServiceRegistered(klookService)) {
 +        callKlook(QStringLiteral("Show"), {path, false});
 +    } else {
@@ -181,13 +212,14 @@ index 0000000..12ea0e7
 +{
 +    callKlook(QStringLiteral("Close"));
 +    m_showing = false;
++    m_suspended = false;
 +}
 diff --git a/src/quicklook.h b/src/quicklook.h
 new file mode 100644
-index 0000000..d964256
+index 0000000..cd8c301
 --- /dev/null
 +++ b/src/quicklook.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,55 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 Rishon Jonathan R
 + *
@@ -198,6 +230,7 @@ index 0000000..d964256
 +#define QUICKLOOK_H
 +
 +#include <QObject>
++#include <QString>
 +
 +class KFileItem;
 +class KFileItemList;
@@ -209,6 +242,8 @@ index 0000000..d964256
 + * Space toggles a preview of the selected item. While it is open, the preview
 + * follows the selection, so the arrow keys keep working in the view as usual,
 + * and Escape closes it. klook shows the preview without taking keyboard focus.
++ * Like Finder's, the preview steps aside while Dolphin is in the background
++ * (e.g. after Alt+Tab) and comes back when Dolphin does.
 + */
 +class QuickLook : public QObject
 +{
@@ -225,13 +260,18 @@ index 0000000..d964256
 +
 +private Q_SLOTS:
 +    void slotShowingChanged(bool showing);
++    void slotApplicationStateChanged(Qt::ApplicationState state);
 +
 +private:
 +    void show(const KFileItem &item);
++    void showPath(const QString &path);
 +    void close();
 +
 +    QWidget *m_window;
 +    bool m_showing = false;
++    // The file being previewed; reshown when Dolphin comes back to the front.
++    QString m_path;
++    bool m_suspended = false;
 +};
 +
 +#endif

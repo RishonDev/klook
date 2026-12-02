@@ -155,7 +155,7 @@ void Previewer::toggle(const QString &path, bool activate)
     const QFileInfo info(path);
     const QString absolute = info.canonicalFilePath().isEmpty() ? info.absoluteFilePath() : info.canonicalFilePath();
     qCDebug(lcKlook) << "toggle" << absolute << "showing:" << m_currentPath;
-    if (m_window && m_currentPath == absolute) {
+    if (m_window && !m_window->property("closing").toBool() && m_currentPath == absolute) {
         close();
         return;
     }
@@ -255,8 +255,9 @@ void Previewer::show(const QString &path, bool activate)
         summariseFolder(m_currentPath);
 
     // A layer-shell (passive) window can't become a normal one or vice versa,
-    // so a change of mode means a fresh window.
-    if (m_window && m_windowPassive == activate) {
+    // so a change of mode means a fresh window. So does one that is already
+    // animating out (e.g. Dolphin hid it for an Alt+Tab and is back already).
+    if (m_window && (m_windowPassive == activate || m_window->property("closing").toBool())) {
         m_window->disconnect(this);
         m_window->close();
         m_window->deleteLater();
