@@ -1,0 +1,277 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 916fb41..7f0448a 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -296,6 +296,7 @@ target_sources(dolphinstatic PRIVATE
+     dolphinbookmarkhandler.cpp
+     dolphindockwidget.cpp
+     dolphinmainwindow.cpp
++    quicklook.cpp
+     dolphinviewcontainer.cpp
+     dolphincontextmenu.cpp
+     dolphinnavigatorswidgetaction.cpp
+diff --git a/src/dolphinmainwindow.cpp b/src/dolphinmainwindow.cpp
+index 3afac5b..121fc08 100644
+--- a/src/dolphinmainwindow.cpp
++++ b/src/dolphinmainwindow.cpp
+@@ -21,6 +21,7 @@
+ #include "dolphintabpage.h"
+ #include "dolphinurlnavigatorscontroller.h"
+ #include "dolphinviewcontainer.h"
++#include "quicklook.h"
+ #include "global.h"
+ #include "middleclickactioneventfilter.h"
+ #include "panels/folders/folderspanel.h"
+@@ -412,6 +413,7 @@ void DolphinMainWindow::slotEditableStateChanged(bool editable)
+ void DolphinMainWindow::slotSelectionChanged(const KFileItemList &selection)
+ {
+     updateFileAndEditActions();
++    m_quickLook->followSelection(selection);
+ 
+     if (m_fileItemActions) {
+         if (selection.count() > 0) {
+@@ -2012,7 +2014,8 @@ void DolphinMainWindow::setupActions()
+         "</para>"));
+     toggleSelectionModeAction->setIcon(QIcon::fromTheme(QStringLiteral("quickwizard")));
+     toggleSelectionModeAction->setCheckable(true);
+-    actionCollection()->setDefaultShortcut(toggleSelectionModeAction, Qt::Key_Space);
++    // Space belongs to Quick Look (below), as in Finder. Selection mode stays on the
++    // toolbar's Select button and can be given a key in the shortcut settings.
+     connect(toggleSelectionModeAction, &QAction::triggered, this, &DolphinMainWindow::toggleSelectionMode);
+ 
+     // A special version of the toggleSelectionModeAction for the toolbar that also contains a menu
+@@ -2209,6 +2212,18 @@ void DolphinMainWindow::setupActions()
+                                     "has their own <filename>Home</filename> that contains their personal files, "
+                                     "as well as hidden folders for their applications' data and configuration files."));
+ 
++    // Quick Look: Space previews the selection with klook, like in Finder
++    m_quickLook = new QuickLook(this);
++    QAction *quickLook = actionCollection()->addAction(QStringLiteral("quick_look"));
++    quickLook->setText(i18nc("@action:inmenu File", "Quick Look"));
++    quickLook->setIcon(QIcon::fromTheme(QStringLiteral("document-preview")));
++    quickLook->setWhatsThis(i18nc("@info:whatsthis", "Shows a quick preview of the selected item. "
++                                  "While it is open, the preview follows the selection."));
++    actionCollection()->setDefaultShortcut(quickLook, Qt::Key_Space);
++    connect(quickLook, &QAction::triggered, this, [this]() {
++        m_quickLook->toggle(m_activeViewContainer->view()->selectedItems());
++    });
++
+     // setup 'Tools' menu
+     QAction *compareFiles = actionCollection()->addAction(QStringLiteral("compare_files"));
+     compareFiles->setText(i18nc("@action:inmenu Tools", "Compare Files"));
+diff --git a/src/dolphinmainwindow.h b/src/dolphinmainwindow.h
+index 385582c..3ecb037 100644
+--- a/src/dolphinmainwindow.h
++++ b/src/dolphinmainwindow.h
+@@ -45,6 +45,7 @@ class KFileItemList;
+ class KJob;
+ class KNewFileMenu;
+ class KRecentFilesAction;
++class QuickLook;
+ class KToolBarPopupAction;
+ class QToolButton;
+ class PlacesPanel;
+@@ -809,6 +810,7 @@ private:
+     bool m_contextMenuOpen = false;
+     bool m_fileItemActionsSetupPending = false;
+     ServiceMenuShortcutManager *m_serviceMenuShortcutManager = nullptr;
++    QuickLook *m_quickLook = nullptr;
+ 
+     QTimer *m_sessionSaveTimer;
+     QFutureWatcher<void> *m_sessionSaveWatcher;
+diff --git a/src/quicklook.cpp b/src/quicklook.cpp
+new file mode 100644
+index 0000000..0b93388
+--- /dev/null
++++ b/src/quicklook.cpp
+@@ -0,0 +1,129 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Rishon Jonathan R
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "quicklook.h"
++
++#include <KFileItem>
++
++#include <QApplication>
++#include <QDBusConnection>
++#include <QDBusConnectionInterface>
++#include <QDBusMessage>
++#include <QKeyEvent>
++#include <QProcess>
++#include <QTimer>
++#include <QWidget>
++
++namespace
++{
++const QString klookService = QStringLiteral("org.kde.klook");
++const QString klookPath = QStringLiteral("/Preview");
++const QString klookInterface = QStringLiteral("org.kde.klook.Preview");
++
++void callKlook(const QString &method, const QVariantList &arguments = {})
++{
++    QDBusMessage message = QDBusMessage::createMethodCall(klookService, klookPath, klookInterface, method);
++    message.setArguments(arguments);
++    QDBusConnection::sessionBus().asyncCall(message);
++}
++}
++
++QuickLook::QuickLook(QWidget *window)
++    : QObject(window)
++    , m_window(window)
++{
++    // Keeps m_showing in sync when the preview is closed from klook itself.
++    QDBusConnection::sessionBus()
++        .connect(klookService, klookPath, klookInterface, QStringLiteral("ShowingChanged"), this, SLOT(slotShowingChanged(bool)));
++    qApp->installEventFilter(this);
++    // klook's preview floats above every window, so it can't sink behind the
++    // app Alt+Tab switches to. Hide it instead, as Finder does.
++    connect(qApp, &QGuiApplication::applicationStateChanged, this, &QuickLook::slotApplicationStateChanged);
++}
++
++void QuickLook::toggle(const KFileItemList &selection)
++{
++    if (m_showing) {
++        close();
++    } else if (!selection.isEmpty()) {
++        show(selection.first());
++    }
++}
++
++void QuickLook::followSelection(const KFileItemList &selection)
++{
++    if (m_showing && !selection.isEmpty()) {
++        show(selection.first());
++    }
++}
++
++bool QuickLook::eventFilter(QObject *watched, QEvent *event)
++{
++    if (m_showing && event->type() == QEvent::KeyPress && QApplication::activeWindow() == m_window
++        && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
++        close();
++        return true;
++    }
++    return QObject::eventFilter(watched, event);
++}
++
++void QuickLook::slotShowingChanged(bool showing)
++{
++    m_showing = showing;
++}
++
++void QuickLook::slotApplicationStateChanged(Qt::ApplicationState state)
++{
++    if (state != Qt::ApplicationActive) {
++        if (m_showing && !m_path.isEmpty()) {
++            close();
++            m_suspended = true;
++        }
++        return;
++    }
++    if (!m_suspended) {
++        return;
++    }
++    m_suspended = false;
++    // Only the window that comes back brings its preview with it. The active
++    // window is settled once the activation event has been delivered.
++    QTimer::singleShot(0, this, [this]() {
++        if (QApplication::activeWindow() == m_window && !m_showing) {
++            showPath(m_path);
++        }
++    });
++}
++
++void QuickLook::show(const KFileItem &item)
++{
++    bool isLocal = false;
++    const QUrl url = item.mostLocalUrl(&isLocal);
++    if (!isLocal) {
++        return;
++    }
++    showPath(url.toLocalFile());
++}
++
++void QuickLook::showPath(const QString &path)
++{
++    m_path = path;
++    m_suspended = false;
++    if (QDBusConnection::sessionBus().interface()->isServiceRegistered(klookService)) {
++        callKlook(QStringLiteral("Show"), {path, false});
++    } else {
++        QProcess::startDetached(QStringLiteral("klook"), {QStringLiteral("--no-activate"), path});
++    }
++    // Set right away: a freshly started klook may announce itself before the
++    // ShowingChanged subscription has resolved its new bus name.
++    m_showing = true;
++}
++
++void QuickLook::close()
++{
++    callKlook(QStringLiteral("Close"));
++    m_showing = false;
++    m_suspended = false;
++}
+diff --git a/src/quicklook.h b/src/quicklook.h
+new file mode 100644
+index 0000000..cd8c301
+--- /dev/null
++++ b/src/quicklook.h
+@@ -0,0 +1,55 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Rishon Jonathan R
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef QUICKLOOK_H
++#define QUICKLOOK_H
++
++#include <QObject>
++#include <QString>
++
++class KFileItem;
++class KFileItemList;
++class QWidget;
++
++/**
++ * Quick Look for Dolphin, backed by klook (https://github.com/RishonDev/klook).
++ *
++ * Space toggles a preview of the selected item. While it is open, the preview
++ * follows the selection, so the arrow keys keep working in the view as usual,
++ * and Escape closes it. klook shows the preview without taking keyboard focus.
++ * Like Finder's, the preview steps aside while Dolphin is in the background
++ * (e.g. after Alt+Tab) and comes back when Dolphin does.
++ */
++class QuickLook : public QObject
++{
++    Q_OBJECT
++
++public:
++    explicit QuickLook(QWidget *window);
++
++    void toggle(const KFileItemList &selection);
++    void followSelection(const KFileItemList &selection);
++
++protected:
++    bool eventFilter(QObject *watched, QEvent *event) override;
++
++private Q_SLOTS:
++    void slotShowingChanged(bool showing);
++    void slotApplicationStateChanged(Qt::ApplicationState state);
++
++private:
++    void show(const KFileItem &item);
++    void showPath(const QString &path);
++    void close();
++
++    QWidget *m_window;
++    bool m_showing = false;
++    // The file being previewed; reshown when Dolphin comes back to the front.
++    QString m_path;
++    bool m_suspended = false;
++};
++
++#endif

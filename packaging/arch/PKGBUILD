@@ -6,7 +6,7 @@ pkgbase=klook
 pkgname=(klook dolphin-klook)
 pkgver=0.4.0
 # Arch's dolphin version this patch set is built from; CI (dolphin-update.yml) keeps it current.
-_dolphinver=26.08.3
+_dolphinver=26.12.0
 _dolphinrel=1
 pkgrel=1
 arch=(x86_64 aarch64)
@@ -22,7 +22,7 @@ makedepends=(cmake extra-cmake-modules ninja
              kcoreaddons kcrash kdoctools kfilemetadata kguiaddons ki18n kiconthemes kio kjobwidgets knewstuff
              knotifications kparts kservice ktextwidgets kuserfeedback kwidgetsaddons kxmlgui qt6-multimedia solid)
 source=(https://download.kde.org/stable/release-service/$_dolphinver/src/dolphin-$_dolphinver.tar.xz{,.sig})
-sha256sums=('8d73851ba561f81b9aa27bba53157a59d9eeaa548fd82f0c9c2167b5a7c4a65d'
+sha256sums=('9183717f72c2a937fead2a5819b5d6f400c38b1345e73fa389a456d20d586a16'
             'SKIP')
 validpgpkeys=(CA262C6C83DE4D2FB28A332A3A6A4DB839EAA6D7  # Albert Astals Cid <aacid@kde.org>
               F23275E4BF10AFC1DF6914A6DBD2CE893E2D1C87  # Christoph Feck <cfeck@kde.org>
